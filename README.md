@@ -1,1 +1,1 @@
-# Grand-Academy
+# Grant-Academy
