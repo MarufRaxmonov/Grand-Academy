@@ -14823,31 +14823,19 @@
       }
 
       function getAdminMonthlySubmissionsForUser(ownerData, sectionTitle, monthKey) {
-        const belongsToMonth = (item) =>
-          getMonthKey(Number(item?.createdAt) || Date.now()) === monthKey;
         const submissions = [];
         Object.entries(ownerData?.[photoStore] || {}).forEach(([id, item]) => {
-          if (
-            item?.photo &&
-            String(item.section || "").trim() === sectionTitle &&
-            belongsToMonth(item)
-          ) {
+          if (item?.photo && String(item.section || "").trim() === sectionTitle) {
             submissions.push({ ...item, id: item.id || id, kind: "photo" });
           }
         });
         if (sectionTitle === SOCIAL_ACTIVITY_ADMIN_SECTION) {
           Object.entries(ownerData?.[videoStore] || {}).forEach(([id, item]) => {
-            if (item?.instagram && belongsToMonth(item)) {
-              submissions.push({ ...item, id: item.id || id, kind: "video" });
-            }
+            if (item?.instagram) submissions.push({ ...item, id: item.id || id, kind: "video" });
           });
         }
         if (sectionTitle === SPECIAL_TASKS_ADMIN_SECTION) {
           Object.entries(ownerData?.[specialTasksStore] || {}).forEach(([id, item]) => {
-            if (
-              String(item?.section || SPECIAL_TASKS_ADMIN_SECTION).trim() !== sectionTitle ||
-              !belongsToMonth(item)
-            ) return;
             if (item?.type === "image" && item.dataUrl) {
               submissions.push({ ...item, id: item.id || id, kind: "special-image" });
             } else if (item?.type === "link" && item.url) {
@@ -14855,76 +14843,9 @@
             }
           });
         }
-        return submissions.sort(
-          (first, second) => Number(second.createdAt || 0) - Number(first.createdAt || 0)
-        );
-      }
-
-      async function loadAdminMonthlySubmissionMetadata(ownerId, sectionTitle, monthKey) {
-        const ownerPath = `users/${encodeURIComponent(String(ownerId))}`;
-        const monthMatches = (createdAt) =>
-          getMonthKey(Number(createdAt) || Date.now()) === monthKey;
-        const loadPhotoMetadata = async () => {
-          const keys = await fetchAdminSectionJson(`${ownerPath}/${photoStore}`, "?shallow=true");
-          const ids = Object.keys(keys || {});
-          const records = await Promise.all(ids.map(async (id) => {
-            const [createdAtValue, sectionValue] = await Promise.all([
-              fetchAdminSectionJson(`${ownerPath}/${photoStore}/${encodeURIComponent(id)}/createdAt`),
-              fetchAdminSectionJson(`${ownerPath}/${photoStore}/${encodeURIComponent(id)}/section`)
-            ]);
-            const createdAt = Number(createdAtValue) || 0;
-            const section = String(sectionValue || "").trim();
-            return section === sectionTitle && monthMatches(createdAt)
-              ? { id, createdAt, section, kind: "photo" }
-              : null;
-          }));
-          return records.filter(Boolean);
-        };
-
-        if (ACHIEVEMENT_SECTION_ADMIN_TITLES.has(sectionTitle)) {
-          return loadPhotoMetadata();
-        }
-        if (sectionTitle === SOCIAL_ACTIVITY_ADMIN_SECTION) {
-          const keys = await fetchAdminSectionJson(`${ownerPath}/${videoStore}`, "?shallow=true");
-          const ids = Object.keys(keys || {});
-          const records = await Promise.all(ids.map(async (id) => {
-            const itemPath = `${ownerPath}/${videoStore}/${encodeURIComponent(id)}`;
-            const [createdAtValue, urlValue] = await Promise.all([
-              fetchAdminSectionJson(`${itemPath}/createdAt`),
-              fetchAdminSectionJson(`${itemPath}/instagram`)
-            ]);
-            const createdAt = Number(createdAtValue) || 0;
-            const instagram = getSafeSpecialTaskUrl(urlValue);
-            return instagram && monthMatches(createdAt)
-              ? { id, createdAt, instagram, kind: "video" }
-              : null;
-          }));
-          return records.filter(Boolean);
-        }
-        if (sectionTitle === SPECIAL_TASKS_ADMIN_SECTION) {
-          const keys = await fetchAdminSectionJson(`${ownerPath}/${specialTasksStore}`, "?shallow=true");
-          const ids = Object.keys(keys || {});
-          const records = await Promise.all(ids.map(async (id) => {
-            const itemPath = `${ownerPath}/${specialTasksStore}/${encodeURIComponent(id)}`;
-            const [typeValue, createdAtValue, fields] = await Promise.all([
-              fetchAdminSectionJson(`${itemPath}/type`),
-              fetchAdminSectionJson(`${itemPath}/createdAt`),
-              fetchAdminSectionJson(itemPath, "?shallow=true")
-            ]);
-            const createdAt = Number(createdAtValue) || 0;
-            if (!monthMatches(createdAt)) return null;
-            if (typeValue === "image" && Object.prototype.hasOwnProperty.call(fields || {}, "dataUrl")) {
-              return { id, createdAt, type: "image", kind: "special-image" };
-            }
-            if (typeValue === "link" && Object.prototype.hasOwnProperty.call(fields || {}, "url")) {
-              const url = getSafeSpecialTaskUrl(await fetchAdminSectionJson(`${itemPath}/url`));
-              return url ? { id, createdAt, type: "link", url, kind: "special-link" } : null;
-            }
-            return null;
-          }));
-          return records.filter(Boolean);
-        }
-        return [];
+        return submissions
+          .filter((item) => !item.createdAt || getMonthKey(item.createdAt) === monthKey)
+          .sort((first, second) => Number(second.createdAt || 0) - Number(first.createdAt || 0));
       }
 
       function getAdminMonthlySubmissionRating(ownerId, item) {
@@ -14959,14 +14880,28 @@
         const request = (async () => {
           for (let start = 0; start < pendingUsers.length; start += 6) {
             const batch = pendingUsers.slice(start, start + 6);
-            await Promise.all(batch.map(async (user) => {
+            const results = await Promise.all(batch.map(async (user) => {
               const ownerId = String(user.ownerId);
-              const submissions = await loadAdminMonthlySubmissionMetadata(
-                ownerId,
+              const details = isSocialActivityAdmin
+                ? await loadAssignedAdminLinkUserDetails(
+                    ownerId,
+                    [sectionTitle],
+                    { includeSpecialTaskImages: sectionTitle === SPECIAL_TASKS_ADMIN_SECTION }
+                  )
+                : await loadAchievementSectionAdminUserDetails(ownerId);
+              if (adminMonthlySubmissionCacheKey !== cacheKey) return;
+              const existing = allUsersData?.[ownerId] || {};
+              const ownerData = {
+                ...existing,
+                ...details,
+                profile: { ...(existing.profile || {}), ...(details.profile || {}) }
+              };
+              allUsersData = { ...allUsersData, [ownerId]: ownerData };
+              const submissions = getAdminMonthlySubmissionsForUser(
+                ownerData,
                 sectionTitle,
                 monthKey
               );
-              if (adminMonthlySubmissionCacheKey !== cacheKey) return;
               const ratedCount = submissions.filter((item) =>
                 hasValidRatingPoints(getAdminMonthlySubmissionRating(ownerId, item))
               ).length;
@@ -14975,6 +14910,7 @@
                 rated: submissions.length > 0 && ratedCount === submissions.length
               });
             }));
+            void results;
           }
         })()
           .catch(() => {
@@ -15015,7 +14951,7 @@
 
         try {
           const details = isSocialActivityAdmin
-            ? await loadAssignedAdminLinkUserDetails(ownerId, [sectionTitle], { includeSpecialTaskImages: sectionTitle === SPECIAL_TASKS_ADMIN_SECTION })
+            ? await loadAssignedAdminLinkUserDetails(ownerId, [sectionTitle], { includeSpecialTaskImages: true })
             : await loadAchievementSectionAdminUserDetails(ownerId);
           if (sectionTitle !== adminMonthlySectionTitle || monthKey !== adminMonthlyMonthKey) return;
           const existing = allUsersData?.[ownerId] || {};
